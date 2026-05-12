@@ -1,0 +1,13 @@
+ktor:
+    application:
+        modules:
+            - com.ApplicationKt.module
+    deployment:
+        port: 8080
+postgres:
+  url: "jdbc:postgresql://localhost:5432/hata_plus"
+  user: "bohdan"
+  password: "1"
+  domain: "https://jwt-provider-domain/"
+  audience: "jwt-audience"
+  realm: "ktor sample app"

@@ -1,0 +1,161 @@
+package com
+
+import com.services.ConnectionManager
+import io.ktor.http.*
+import io.ktor.server.application.*
+import io.ktor.server.plugins.statuspages.*
+import io.ktor.server.request.*
+import io.ktor.server.response.*
+import io.ktor.server.routing.*
+import org.jetbrains.exposed.sql.*
+import org.jetbrains.exposed.sql.transactions.transaction
+import models.*
+import com.services.MqttService // Імпортуємо ваш сервіс
+import io.ktor.server.websocket.*
+import java.time.LocalDateTime
+
+fun Application.configureRouting(mqttService: MqttService) { // Додаємо параметр сервісу
+    install(StatusPages) {
+        exception<Throwable> { call, cause ->
+            call.respondText(text = "500: $cause" , status = HttpStatusCode.InternalServerError)
+        }
+    }
+
+    routing {
+        get("/") {
+            call.respondText("HataPlus API is running!")
+        }
+
+        // --- АВТОМАТИЧНИЙ ПОШУК ПРИСТРОЇВ ---
+        // --- АВТОМАТИЧНИЙ ПОШУК ПРИСТРОЇВ З ФІЛЬТРАЦІЄЮ ---
+        get("/api/devices/discovered") {
+            val requestedType = call.request.queryParameters["type"]
+
+            // Викликаємо метод сервісу, який спочатку видалить старі пристрої (TTL),
+            // а потім поверне список тих, що залишилися в мережі.
+            val list = mqttService.getActiveDiscoveredDevices()
+                .filter { device ->
+                    // Фільтруємо за типом, якщо він вказаний у запиті від Android
+                    requestedType == null || device.type.equals(requestedType, ignoreCase = true)
+                }
+                .map { it.macAddress } // Повертаємо список MAC-адрес для мобільного додатка
+
+            call.respond(list)
+        }
+
+        // --- ТЕЛЕМЕТРІЯ ---
+        get("/api/telemetry/{deviceName}") {
+            val deviceName = call.parameters["deviceName"] ?: return@get call.respondText("Missing name", status = HttpStatusCode.BadRequest)
+
+            val history = transaction {
+                val deviceIdFromDb = Devices
+                    .slice(Devices.deviceId)
+                    .select { Devices.name eq deviceName }
+                    .map { it[Devices.deviceId] }
+                    .firstOrNull()
+
+                if (deviceIdFromDb == null) return@transaction null
+
+                DeviceTelemetry
+                    .select { DeviceTelemetry.deviceId eq deviceIdFromDb }
+                    .orderBy(DeviceTelemetry.measuredAt to SortOrder.DESC)
+                    .limit(20)
+                    .map {
+                        TelemetryResponse(
+                            type = it[DeviceTelemetry.parameterType],
+                            value = it[DeviceTelemetry.value],
+                            time = it[DeviceTelemetry.measuredAt].toString()
+                        )
+                    }
+            }
+
+            if (history != null) call.respond(history)
+            else call.respond(HttpStatusCode.NotFound, "Device not found")
+        }
+
+        // --- КІМНАТИ ТА ПРИСТРОЇ ---
+        route("/api/rooms") {
+            get {
+                val roomsList = transaction {
+                    Rooms.select { Rooms.homeId eq 1 }.map {
+                        RoomDto(
+                            roomId = it[Rooms.roomId],
+                            homeId = it[Rooms.homeId],
+                            name = it[Rooms.name]
+                        )
+                    }
+                }
+                call.respond(roomsList)
+            }
+
+            post {
+                val roomData = call.receive<RoomDto>()
+                val newRoom = transaction {
+                    val generatedId = Rooms.insert {
+                        it[homeId] = roomData.homeId
+                        it[name] = roomData.name
+                    } get Rooms.roomId
+
+                    RoomDto(roomId = generatedId, homeId = roomData.homeId, name = roomData.name)
+                }
+                call.respond(HttpStatusCode.Created, newRoom)
+            }
+
+            get("/{roomId}/devices") {
+                val roomId = call.parameters["roomId"]?.toIntOrNull() ?: return@get call.respond(HttpStatusCode.BadRequest)
+
+                val devices = transaction {
+                    Devices.select { Devices.roomId eq roomId }.map { deviceRow ->
+                        DeviceWithTelemetry(
+                            deviceId = deviceRow[Devices.deviceId],
+                            name = deviceRow[Devices.name],
+                            type = deviceRow[Devices.type],
+                            macAddress = deviceRow[Devices.macAddress], // ДОДАНО
+                            lastTemperature = deviceRow[Devices.lastTemperature],
+                            lastHumidity = deviceRow[Devices.lastHumidity],
+                            status = deviceRow[Devices.status] ?: "offline"
+                        )
+                    }
+                }
+                call.respond(devices)
+            }
+        }
+
+        post("/api/devices") {
+            val deviceData = call.receive<DeviceCreateDto>()
+
+            // 1. Перевіряємо, чи вже є такий пристрій в БД
+            val existingId = transaction {
+                Devices.select { Devices.macAddress eq deviceData.macAddress }
+                    .map { it[Devices.deviceId] }
+                    .singleOrNull()
+            }
+
+            if (existingId != null) {
+                // Якщо пристрій вже є, видаляємо його з discovery (про всяк випадок)
+                mqttService.discoveredDevices.remove(deviceData.macAddress)
+                // Повертаємо 409 Conflict або 200 OK з існуючим ID
+                return@post call.respond(HttpStatusCode.Conflict, "Пристрій з таким MAC вже додано")
+            }
+
+            // 2. Якщо пристрою немає, додаємо його
+            val newId = transaction {
+                Devices.insert {
+                    it[roomId] = deviceData.roomId
+                    it[name] = deviceData.name
+                    it[type] = deviceData.type
+                    it[macAddress] = deviceData.macAddress
+                    it[status] = "Online"
+                    it[lastSeen] = LocalDateTime.now()
+                } get Devices.deviceId
+            }
+
+            // 3. Видаляємо зі списку знайдених
+            mqttService.discoveredDevices.remove(deviceData.macAddress)
+
+            call.respond(HttpStatusCode.Created, mapOf("id" to newId))
+        }
+
+
+    }
+}

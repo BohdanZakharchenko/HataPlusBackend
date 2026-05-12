@@ -1,0 +1,30 @@
+openapi: "3.0.3"
+info:
+  title: "HataPlus API"
+  description: "API для системи розумного будинку"
+  version: "1.0.0"
+
+paths:
+  /devices:
+    get:
+      summary: "Отримати список пристроїв"
+      responses:
+        '200':
+          description: "Успішна відповідь"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Device'
+
+# Ця секція ОБОВ'ЯЗКОВА, щоб не було NullPointerException
+components:
+  schemas:
+    Device:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        status:
+          type: boolean
