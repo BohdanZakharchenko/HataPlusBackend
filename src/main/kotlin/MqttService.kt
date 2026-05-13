@@ -144,7 +144,6 @@ class MqttService(private val brokerUrl: String = "tcp://localhost:1883") {
         try {
             val data = Json.decodeFromString<EspDeviceData>(payload)
             val cleanMac = data.macAddress.trim().lowercase()
-            println("🌡️ Обробка даних: MAC=$cleanMac, T=${data.temperature}°C, H=${data.humidity}%")
 
             transaction {
                 val deviceRow = Devices
@@ -153,24 +152,55 @@ class MqttService(private val brokerUrl: String = "tcp://localhost:1883") {
 
                 if (deviceRow != null) {
                     val id = deviceRow[Devices.deviceId]
-                    println("✅ Пристрій знайдено в БД (ID: $id). Оновлюємо показники...")
+                    val now = LocalDateTime.now()
 
+                    // 1. ЗАВЖДИ оновлюємо поточний стан пристрою для Live-перегляду [cite: 4, 5]
                     Devices.update({ Devices.deviceId eq id }) {
-                        it[lastSeen] = LocalDateTime.now()
+                        it[lastSeen] = now
                         it[status] = "online"
                         it[lastTemperature] = data.temperature
                         it[lastHumidity] = data.humidity
                     }
 
-                    println("🚀 Дані в БД оновлено. Запуск розсилки в WebSocket...")
+                    // 2. ПЕРЕВІРКА: Чи потрібно створювати новий запис в історії (Telemetry)? [cite: 10]
+                    // Шукаємо останній запис для цього пристрою
+                    val lastEntry = DeviceTelemetry
+                        .select { DeviceTelemetry.deviceId eq id }
+                        .orderBy(DeviceTelemetry.measuredAt to SortOrder.DESC)
+                        .limit(1)
+                        .firstOrNull()
+
+                    val shouldInsert = if (lastEntry == null) {
+                        true // Якщо записів ще немає — додаємо перший
+                    } else {
+                        val lastTime = lastEntry[DeviceTelemetry.measuredAt]
+                        // Додаємо запис лише якщо пройшло більше 5 хвилин
+                        lastTime.plusSeconds(5).isBefore(now)
+                    }
+
+                    if (shouldInsert) {
+                        // Зберігаємо температуру
+                        DeviceTelemetry.insert {
+                            it[deviceId] = id
+                            it[parameterType] = "temperature"
+                            it[value] = data.temperature
+                            it[measuredAt] = now
+                        }
+                        // Зберігаємо вологість [cite: 8]
+                        DeviceTelemetry.insert {
+                            it[deviceId] = id
+                            it[parameterType] = "humidity"
+                            it[value] = data.humidity
+                            it[measuredAt] = now
+                        }
+                        println("📈 Історію оновлено для MAC: $cleanMac")
+                    }
+
                     broadcastToWebSockets(data)
-                } else {
-                    println("⚠️ УВАГА: MAC [$cleanMac] відсутній у базі! Зареєструйте пристрій через додаток.")
                 }
             }
         } catch (e: Exception) {
             println("❌ Помилка обробки телеметрії: ${e.message}")
-            println("Проблема в JSON: $payload")
         }
     }
 
