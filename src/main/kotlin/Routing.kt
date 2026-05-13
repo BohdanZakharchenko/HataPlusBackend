@@ -156,6 +156,45 @@ fun Application.configureRouting(mqttService: MqttService) { // Додаємо �
             call.respond(HttpStatusCode.Created, mapOf("id" to newId))
         }
 
+        get("/api/devices/{macAddress}/history") {
+            val macAddress = call.parameters["macAddress"]
+                ?: return@get call.respond(HttpStatusCode.BadRequest, "Missing macAddress")
+
+            val period = call.request.queryParameters["period"] ?: "day"
+
+            val history = transaction {
+                val deviceId = Devices
+                    .slice(Devices.deviceId)
+                    .select { Devices.macAddress.lowerCase() eq macAddress.lowercase() }
+                    .map { it[Devices.deviceId] }
+                    .firstOrNull() ?: return@transaction emptyList<TelemetryResponse>()
+
+                val startTime = when (period.lowercase()) {
+                    "day" -> LocalDateTime.now().minusDays(1)
+                    "week" -> LocalDateTime.now().minusWeeks(1)
+                    "month" -> LocalDateTime.now().minusMonths(1)
+                    "year" -> LocalDateTime.now().minusYears(1)
+                    else -> LocalDateTime.now().minusDays(1)
+                }
+
+                DeviceTelemetry
+                    .select {
+                        (DeviceTelemetry.deviceId eq deviceId) and
+                                (DeviceTelemetry.measuredAt greaterEq startTime)
+                    }
+                    .orderBy(DeviceTelemetry.measuredAt to SortOrder.ASC)
+                    .map {
+                        TelemetryResponse(
+                            type = it[DeviceTelemetry.parameterType],
+                            value = it[DeviceTelemetry.value],
+                            time = it[DeviceTelemetry.measuredAt].toString()
+                        )
+                    }
+            }
+
+            call.respond(history)
+        }
+
 
     }
 }
