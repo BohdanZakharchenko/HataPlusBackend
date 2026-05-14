@@ -157,17 +157,25 @@ fun Application.configureRouting(mqttService: MqttService) { // Додаємо �
         }
 
         get("/api/devices/{macAddress}/history") {
-            val macAddress = call.parameters["macAddress"]
-                ?: return@get call.respond(HttpStatusCode.BadRequest, "Missing macAddress")
-
+            val macAddress = call.parameters["macAddress"] ?: return@get call.respond(HttpStatusCode.BadRequest)
             val period = call.request.queryParameters["period"] ?: "day"
 
+            println("🌐 HISTORY REQUEST: MAC=$macAddress, period=$period")
+
             val history = transaction {
+                // Знаходимо ID пристрою
                 val deviceId = Devices
                     .slice(Devices.deviceId)
                     .select { Devices.macAddress.lowerCase() eq macAddress.lowercase() }
                     .map { it[Devices.deviceId] }
-                    .firstOrNull() ?: return@transaction emptyList<TelemetryResponse>()
+                    .firstOrNull()
+
+                if (deviceId == null) {
+                    println("❌ Пристрій з MAC $macAddress не знайдено")
+                    return@transaction emptyList<TelemetryResponse>()
+                }
+
+                println("✅ Знайдено deviceId = $deviceId")
 
                 val startTime = when (period.lowercase()) {
                     "day" -> LocalDateTime.now().minusDays(1)
@@ -192,6 +200,7 @@ fun Application.configureRouting(mqttService: MqttService) { // Додаємо �
                     }
             }
 
+            println("📊 Повертаємо ${history.size} записів")
             call.respond(history)
         }
 
