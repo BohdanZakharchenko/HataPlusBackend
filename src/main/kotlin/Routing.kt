@@ -204,6 +204,65 @@ fun Application.configureRouting(mqttService: MqttService) { // Додаємо �
             call.respond(history)
         }
 
+        // --- КЕРУВАННЯ АКТУАТОРАМИ (РОЗЕТКОЮ) ---
+        post("/api/devices/command") {
+            try {
+                val commandRequest = call.receive<DeviceCommandRequest>()
+                println("📥 Отримано команду від додатка: deviceId=${commandRequest.deviceId}, cmd=${commandRequest.command}, payload=${commandRequest.payload}")
+
+                // Шукаємо пристрій в базі за його deviceId, щоб дізнатися MAC-адресу
+                val macAddress = transaction {
+                    Devices.select { Devices.deviceId eq commandRequest.deviceId }
+                        .map { it[Devices.macAddress] }
+                        .firstOrNull()
+                }
+
+                if (macAddress == null) {
+                    println("❌ Пристрій з ID ${commandRequest.deviceId} не знайдено в БД")
+                    call.respond(HttpStatusCode.NotFound, mapOf("error" to "Device not found"))
+                    return@post
+                }
+
+                // Логіка обробки команди
+                val statusMessage = when (commandRequest.command.uppercase()) {
+                    "ON" -> "ON"
+                    "OFF" -> "OFF"
+                    "TOGGLE" -> {
+                        // Якщо додаток шле TOGGLE, payload має містити кінцевий бажаний стан
+                        if (commandRequest.payload.uppercase() == "ON") "ON" else "OFF"
+                    }
+                    else -> commandRequest.payload.uppercase()
+                }
+
+                // Викликаємо метод нашого MQTT-сервісу для передачі команди на залізо
+                mqttService.publishCommand(macAddress, statusMessage)
+
+                // Зберігаємо запис про команду в таблицю історії команд (якщо потрібно)
+                transaction {
+                    DeviceCommands.insert {
+                        it[DeviceCommands.deviceId] = commandRequest.deviceId
+
+                        // Твоя колонка називається commandName, а в DTO передається commandRequest.command
+                        it[DeviceCommands.commandName] = commandRequest.command
+
+                        it[DeviceCommands.payload] = commandRequest.payload
+
+                        // Додаємо статус команди (наприклад, "PENDING" або "SENT"), оскільки колонка є обов'язковою
+                        it[DeviceCommands.status] = "SENT"
+
+                        // Твоя колонка часу називається createdAt
+                        it[DeviceCommands.createdAt] = LocalDateTime.now()
+                    }
+                }
+
+                call.respond(HttpStatusCode.OK, mapOf("status" to "Command published successfully"))
+
+            } catch (e: Exception) {
+                println("❌ Помилка обробки HTTP-команди: ${e.message}")
+                call.respond(HttpStatusCode.BadRequest, mapOf("error" to e.message))
+            }
+        }
+
 
     }
 }

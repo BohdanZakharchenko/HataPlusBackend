@@ -1,7 +1,7 @@
 package models
 
-
 import kotlinx.serialization.Serializable
+
 @Serializable
 data class DeviceDto(
     val deviceId: Int? = null,
@@ -14,21 +14,27 @@ data class DeviceDto(
 
 @Serializable
 data class DeviceWithTelemetry(
-    val deviceId: Int,
-    val name: String,
-    val type: String,
-    val status: String, // "online" або "offline"
+    val deviceId: Int = 0,
+    val name: String = "",
+    val type: String = "",
+    val macAddress: String = "",
+    val status: String = "Unknown",
     val lastTemperature: Double? = null,
     val lastHumidity: Double? = null,
-    val macAddress: String,
-    val socketState: Boolean? = null // true - ввімкнено, false - вимкнено
+    val socketState: Boolean? = null   // ← Важливо для розеток
 )
 
 @Serializable
 data class DeviceCommandRequest(
     val deviceId: Int,
-    val command: String, // "TOGGLE", "SET_TIMER"[cite: 1]
+    val command: String,
     val payload: String
+)
+
+@Serializable
+data class DiscoveryData(
+    val macAddress: String,
+    val type: String
 )
 
 @Serializable
@@ -37,10 +43,4 @@ data class DeviceCreateDto(
     val name: String,
     val type: String,
     val macAddress: String
-)
-
-@Serializable
-data class DiscoveryData(
-    val macAddress: String,
-    val type: String
 )

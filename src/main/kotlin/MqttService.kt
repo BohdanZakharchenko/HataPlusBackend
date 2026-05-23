@@ -38,202 +38,173 @@ class MqttService(private val brokerUrl: String = "tcp://localhost:1883") {
 
             client?.setCallback(object : MqttCallbackExtended {
                 override fun connectComplete(reconnect: Boolean, serverURI: String?) {
-                    println("✅ MQTT З'єднання встановлено! Reconnect: $reconnect | URI: $serverURI")
-                    // Після (пере)підключення обов'язково підписуємось заново
-                    client?.subscribe("home/#")
-                    println("📡 Підписка на топіки 'home/#' оновлена")
+                    println("✅ MQTT з'єднання встановлено успішно! Reconnect: $reconnect")
+                    // Підписуємося на всі потрібні топіки: телеметрія, пошук пристроїв та статус
+                    client?.subscribe("home/sensors/data", 1)
+                    client?.subscribe("home/sensors/discovery", 1)
+                    client?.subscribe("home/sensors/status/+", 1)
+                    println("📡 Підписка на топіки оформлена")
                 }
 
                 override fun connectionLost(cause: Throwable?) {
-                    println("🔴 MQTT Connection LOST! Причина: ${cause?.message}")
-                    cause?.printStackTrace()
+                    println("⚠️ З'єднання з MQTT брокером втрачено: ${cause?.message}")
                 }
 
                 override fun messageArrived(topic: String?, message: MqttMessage?) {
-                    val payload = message?.toString() ?: ""
-                    println("\n📥 --- НОВЕ ПОВІДОМЛЕННЯ ---")
-                    println("📝 Топік: $topic")
-                    println("📦 Payload (raw): $payload")
-                    println("Quality of Service: ${message?.qos}")
+                    val payload = message?.payload?.let { String(it) } ?: return
+                    val currentTopic = topic ?: return
 
-                    when {
-                        topic == "home/sensors/discovery" || topic == "home/discovery" -> {
-                            println("🔍 Тип: DISCOVERY")
-                            handleDiscovery(payload)
-                        }
-
-                        topic == "home/sensors/data" || topic == "home/telemetry" -> {
-                            println("📊 Тип: TELEMETRY")
-                            handleTelemetry(payload)
-                        }
-
-                        topic?.contains("status") == true -> {
-                            println("⚙️ Тип: STATUS UPDATE")
-                            handleStatus(payload, topic)
-                        }
-
-                        else -> println("ℹ️ Тип: НЕВІДОМИЙ (ігнорується)")
+                    // Обробка Discovery
+                    if (currentTopic == "home/sensors/discovery") {
+                        handleDiscoveryMessage(payload)
+                        return
                     }
-                    println("--- КІНЕЦЬ ПОВІДОМЛЕННЯ ---\n")
+
+
+
+                    // Обробка статусів LWT (online/offline)
+                    if (currentTopic.startsWith("home/sensors/status/")) {
+                        val macAddress = currentTopic.substringAfter("home/sensors/status/").uppercase()
+                        handleStatusMessage(macAddress, payload)
+                        return
+                    }
+
+                    // Обробка даних телеметрії (датчики та стан розетки)
+                    if (currentTopic == "home/sensors/data") {
+                        handleTelemetryMessage(payload)
+                    }
                 }
 
-                override fun deliveryComplete(token: IMqttDeliveryToken?) {
-                    println("📤 Доставка повідомлення завершена. ID: ${token?.messageId}")
-                }
+                override fun deliveryComplete(token: IMqttDeliveryToken?) {}
             })
 
             client?.connect(options)
 
-        } catch (e: MqttException) {
-            println("❌ КРИТИЧНА ПОМИЛКА MQTT: Код ${e.reasonCode} | Повідомлення: ${e.message}")
+        } catch (e: Exception) {
+            println("❌ Помилка ініціалізації MQTT Клієнта: ${e.message}")
             e.printStackTrace()
         }
     }
 
-    private fun handleDiscovery(payload: String) {
+    // === НОВИЙ МЕТОД: ВІДПРАВКА КОМАНДИ НА ESP32 ===
+    fun publishCommand(macAddress: String, statusCommand: String) {
+        try {
+            if (client == null || client?.isConnected == false) {
+                println("❌ Немає підключення до MQTT брокера. Команда скасована.")
+                return
+            }
+
+            // Формуємо JSON {"status": "ON"} або {"status": "OFF"}
+            val payload = "{\"status\":\"$statusCommand\"}"
+            // Топік відповідно до прошивки: home/sockets/commands/esp32-socket-001
+            val topic = "home/sockets/commands/${macAddress.lowercase()}"
+
+            val mqttMessage = MqttMessage(payload.toByteArray()).apply {
+                qos = 1
+                isRetained = false
+            }
+
+            client?.publish(topic, mqttMessage)
+            println("🚀 [MQTT Команда] Надіслано в топік $topic -> $payload")
+        } catch (e: Exception) {
+            println("❌ Помилка під час публікації команди MQTT: ${e.message}")
+        }
+    }
+
+    private fun handleDiscoveryMessage(payload: String) {
         try {
             val data = Json.decodeFromString<DiscoveryData>(payload)
-            val cleanMac = data.macAddress.trim().lowercase()
-            println("🔎 Аналіз Discovery: MAC [$cleanMac], Type [${data.type}]")
+            val cleanedMac = data.macAddress.uppercase()
+            val cleanedData = data.copy(macAddress = cleanedMac)
 
-            val existsInDb = transaction {
-                val count = Devices.select { Devices.macAddress.lowerCase() eq cleanMac }.count()
-                println("🗄️ БД Перевірка: Пристрій $cleanMac знайдено $count раз(ів)")
-                count > 0
-            }
-
-            if (!existsInDb) {
-                discoveredDevices[data.macAddress] = Pair(data, System.currentTimeMillis())
-                println("✨ ДОДАНО В DISCOVERY LIST: ${data.macAddress}. Зараз у списку: ${discoveredDevices.size}")
-                cleanupOldDiscoveredDevices()
-            } else {
-                println("⏭️ Пропускаємо Discovery: Пристрій вже зареєстрований в БД")
-            }
+            discoveredDevices[cleanedMac] = Pair(cleanedData, System.currentTimeMillis())
+            println("✨ [Discovery] Знайдено пристрій: MAC=$cleanedMac, Type=${data.type}")
+            cleanupOldDiscoveredDevices()
         } catch (e: Exception) {
             println("❌ Помилка парсингу Discovery JSON: ${e.message}")
         }
     }
 
-    private fun handleStatus(payload: String, topic: String) {
-        try {
-            val macFromTopic = topic.substringAfterLast("/").lowercase()
-            val newStatus = payload.trim().lowercase()
-            println("📢 Статус-сигнал для [$macFromTopic] -> [$newStatus]")
-
-            val updatedRows = transaction {
-                Devices.update({ Devices.macAddress.lowerCase() eq macFromTopic }) {
-                    it[status] = newStatus
-                    it[lastSeen] = LocalDateTime.now()
-                }
+    private fun handleStatusMessage(macAddress: String, status: String) {
+        println("📡 [LWT СТАТУС] Пристрій $macAddress звіт про стан: $status")
+        transaction {
+            Devices.update({ Devices.macAddress eq macAddress }) {
+                it[Devices.status] = status
+                it[Devices.lastSeen] = LocalDateTime.now()
             }
-            println("🗄️ Оновлено рядків у БД: $updatedRows")
-
-            val statusUpdate = EspDeviceData(
-                temperature = 0.0,
-                humidity = 0.0,
-                macAddress = macFromTopic,
-                type = "STATUS"
-            )
-            broadcastToWebSockets(statusUpdate)
-        } catch (e: Exception) {
-            println("❌ Помилка в handleStatus: ${e.message}")
         }
+        // Можна додатково сповістити додаток через WebSocket про зміну статусу
     }
 
-    private fun handleTelemetry(payload: String) {
+    private fun handleTelemetryMessage(payload: String) {
         try {
-            val data = Json.decodeFromString<EspDeviceData>(payload)
-            val cleanMac = data.macAddress.trim().lowercase()
+            println("📊 [Телеметрія] Отримано: $payload")
+
+            // Використовуємо Json з налаштуванням ігнорування невідомих ключів
+            val json = Json {
+                ignoreUnknownKeys = true
+                isLenient = true
+            }
+
+            val telemetry = json.decodeFromString<EspDeviceData>(payload)
+            val macAddress = telemetry.macAddress.uppercase()
+
+            println("✅ Успішно розпарсено: MAC=$macAddress, Type=${telemetry.type}, Socket=${telemetry.socketState}")
 
             transaction {
-                val deviceRow = Devices
-                    .select { Devices.macAddress.lowerCase() eq cleanMac }
-                    .firstOrNull()
+                val deviceRow = Devices.select { Devices.macAddress.upperCase() eq macAddress }.firstOrNull()
 
                 if (deviceRow != null) {
-                    val id = deviceRow[Devices.deviceId]
-                    val now = LocalDateTime.now()
-
-                    // 1. ЗАВЖДИ оновлюємо поточний стан пристрою для Live-перегляду [cite: 4, 5]
-                    Devices.update({ Devices.deviceId eq id }) {
-                        it[lastSeen] = now
+                    Devices.update({ Devices.macAddress.upperCase() eq macAddress }) {
                         it[status] = "online"
-                        it[lastTemperature] = data.temperature
-                        it[lastHumidity] = data.humidity
+                        it[lastSeen] = LocalDateTime.now()
+
+                        if (telemetry.temperature > 0.0) it[lastTemperature] = telemetry.temperature
+                        if (telemetry.humidity > 0.0) it[lastHumidity] = telemetry.humidity
+                        // Якщо є socketState — можна оновлювати, якщо додаси колонку
                     }
-
-                    // 2. ПЕРЕВІРКА: Чи потрібно створювати новий запис в історії (Telemetry)? [cite: 10]
-                    // Шукаємо останній запис для цього пристрою
-                    val lastEntry = DeviceTelemetry
-                        .select { DeviceTelemetry.deviceId eq id }
-                        .orderBy(DeviceTelemetry.measuredAt to SortOrder.DESC)
-                        .limit(1)
-                        .firstOrNull()
-
-                    val shouldInsert = if (lastEntry == null) {
-                        true // Якщо записів ще немає — додаємо перший
-                    } else {
-                        val lastTime = lastEntry[DeviceTelemetry.measuredAt]
-                        // Додаємо запис лише якщо пройшло більше 5 хвилин
-                        lastTime.plusSeconds(5).isBefore(now)
-                    }
-
-                    if (shouldInsert) {
-                        // Зберігаємо температуру
-                        DeviceTelemetry.insert {
-                            it[deviceId] = id
-                            it[parameterType] = "temperature"
-                            it[value] = data.temperature
-                            it[measuredAt] = now
-                        }
-                        // Зберігаємо вологість [cite: 8]
-                        DeviceTelemetry.insert {
-                            it[deviceId] = id
-                            it[parameterType] = "humidity"
-                            it[value] = data.humidity
-                            it[measuredAt] = now
-                        }
-                        println("📈 Історію оновлено для MAC: $cleanMac")
-                    }
-
-                    broadcastToWebSockets(data)
+                    println("✅ Оновлено пристрій у БД: $macAddress")
+                } else {
+                    println("⚠️ Пристрій $macAddress не знайдено в БД")
                 }
             }
+
+            // Додаємо розетку в discovered, щоб вона з'являлася в списку
+            if (telemetry.type.contains("SOCKET", ignoreCase = true)) {
+                discoveredDevices[macAddress] = Pair(
+                    DiscoveryData(macAddress = macAddress, type = "SOCKET"),
+                    System.currentTimeMillis()
+                )
+            }
+
+            broadcastToWebSockets(telemetry)
+
         } catch (e: Exception) {
             println("❌ Помилка обробки телеметрії: ${e.message}")
+            e.printStackTrace()
         }
     }
 
     private fun broadcastToWebSockets(data: EspDeviceData) {
-        val activeSessionsCount = ConnectionManager.sessions.size
-        println("🌐 WebSocket Broadcast: Спроба розіслати дані. Активних сесій: $activeSessionsCount")
+        try {
+            val message = Json.encodeToString(data)   // перетворюємо об'єкт у JSON-рядок
+            CoroutineScope(Dispatchers.IO).launch {
+                val deadSessions = mutableListOf<WebSocketServerSession>()
 
-        if (activeSessionsCount == 0) {
-            println("ℹ️ WebSocket: Немає підключених клієнтів. Розсилка скасована.")
-            return
-        }
+                ConnectionManager.sessions.forEach { session ->
+                    try {
+                        session.send(Frame.Text(message))
+                    } catch (e: Exception) {
+                        deadSessions.add(session)
+                    }
+                }
 
-        val message = Json.encodeToString(data)
-
-        CoroutineScope(Dispatchers.IO).launch {
-            val deadSessions = mutableListOf<DefaultWebSocketServerSession>()
-            var successCount = 0
-
-            ConnectionManager.sessions.forEachIndexed { index, session ->
-                try {
-                    session.send(Frame.Text(message))
-                    successCount++
-                } catch (e: Exception) {
-                    println("🔌 Сесія №$index виявилася мертвою: ${e.message}")
-                    deadSessions.add(session)
+                if (deadSessions.isNotEmpty()) {
+                    ConnectionManager.sessions.removeAll(deadSessions)
                 }
             }
-
-            if (deadSessions.isNotEmpty()) {
-                println("🧹 Видалення ${deadSessions.size} розірваних WebSocket сесій...")
-                ConnectionManager.sessions.removeAll(deadSessions)
-            }
-            println("🎯 Розсилка завершена: $successCount успішно, ${deadSessions.size} видалено.")
+        } catch (e: Exception) {
+            println("❌ Помилка broadcast: ${e.message}")
         }
     }
 
@@ -252,8 +223,7 @@ class MqttService(private val brokerUrl: String = "tcp://localhost:1883") {
     }
 
     fun getActiveDiscoveredDevices(): List<DiscoveryData> {
-        val list = discoveredDevices.values.map { it.first }
-        println("📋 Запит списку Discovery. Знайдено активних: ${list.size}")
-        return list
+        cleanupOldDiscoveredDevices() // Очищаємо перед поверненням
+        return discoveredDevices.values.map { it.first }
     }
 }

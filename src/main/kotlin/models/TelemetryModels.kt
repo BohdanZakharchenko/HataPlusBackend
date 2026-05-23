@@ -4,18 +4,20 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data class EspDeviceData(
-    val temperature: Double,
-    val humidity: Double,
+    val temperature: Double = 0.0,
+    val humidity: Double = 0.0,
     val macAddress: String,
-    val type: String = "SENSOR"
+    val type: String = "SENSOR",
+    val socketState: Boolean? = null,
+    val state: String? = null          // ← Додаємо для підтримки твоєї прошивки
 )
 
 /**
- * Модель для відправки історії показників (п. 8 User-stories)
+ * Модель для відправки історії показників
  */
 @Serializable
 data class TelemetryResponse(
     val type: String,
     val value: Double,
-    val time: String // ISO-дата для відображення графіків
+    val time: String
 )
