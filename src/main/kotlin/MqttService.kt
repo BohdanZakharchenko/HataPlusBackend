@@ -140,39 +140,39 @@ class MqttService(private val brokerUrl: String = "tcp://localhost:1883") {
         try {
             println("📊 [Телеметрія] Отримано: $payload")
 
-            // Використовуємо Json з налаштуванням ігнорування невідомих ключів
             val json = Json {
                 ignoreUnknownKeys = true
                 isLenient = true
             }
 
-            val telemetry = json.decodeFromString<EspDeviceData>(payload)
-            val macAddress = telemetry.macAddress.uppercase()
+            val rawData = json.decodeFromString<EspDeviceData>(payload)
+            val macAddress = rawData.macAddress.uppercase()
 
-            println("✅ Успішно розпарсено: MAC=$macAddress, Type=${telemetry.type}, Socket=${telemetry.socketState}")
+            // === ВИПРАВЛЕННЯ: Правильне визначення стану розетки ===
+            val socketState: Boolean? = when {
+                rawData.socketState != null -> rawData.socketState
+                rawData.state != null -> rawData.state.uppercase() == "ON"
+                payload.contains("\"state\":\"ON\"", ignoreCase = true) -> true
+                payload.contains("\"state\":\"OFF\"", ignoreCase = true) -> false
+                else -> null
+            }
 
+            val telemetry = rawData.copy(socketState = socketState)
+
+            println("🔌 Розпарсено стан розетки: $socketState для $macAddress")
+
+            // Оновлення БД
             transaction {
-                val deviceRow = Devices.select { Devices.macAddress.upperCase() eq macAddress }.firstOrNull()
-
-                if (deviceRow != null) {
-                    Devices.update({ Devices.macAddress.upperCase() eq macAddress }) {
-                        it[status] = "online"
-                        it[lastSeen] = LocalDateTime.now()
-
-                        if (telemetry.temperature > 0.0) it[lastTemperature] = telemetry.temperature
-                        if (telemetry.humidity > 0.0) it[lastHumidity] = telemetry.humidity
-                        // Якщо є socketState — можна оновлювати, якщо додаси колонку
-                    }
-                    println("✅ Оновлено пристрій у БД: $macAddress")
-                } else {
-                    println("⚠️ Пристрій $macAddress не знайдено в БД")
+                Devices.update({ Devices.macAddress.upperCase() eq macAddress }) {
+                    it[status] = "online"
+                    it[lastSeen] = LocalDateTime.now()
                 }
             }
 
-            // Додаємо розетку в discovered, щоб вона з'являлася в списку
+            // Додаємо в discovered (якщо розетка)
             if (telemetry.type.contains("SOCKET", ignoreCase = true)) {
                 discoveredDevices[macAddress] = Pair(
-                    DiscoveryData(macAddress = macAddress, type = "SOCKET"),
+                    DiscoveryData(macAddress, "SOCKET"),
                     System.currentTimeMillis()
                 )
             }
@@ -181,7 +181,6 @@ class MqttService(private val brokerUrl: String = "tcp://localhost:1883") {
 
         } catch (e: Exception) {
             println("❌ Помилка обробки телеметрії: ${e.message}")
-            e.printStackTrace()
         }
     }
 
