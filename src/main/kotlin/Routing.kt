@@ -208,57 +208,64 @@ fun Application.configureRouting(mqttService: MqttService) { // Додаємо �
         post("/api/devices/command") {
             try {
                 val commandRequest = call.receive<DeviceCommandRequest>()
-                println("📥 Отримано команду від додатка: deviceId=${commandRequest.deviceId}, cmd=${commandRequest.command}, payload=${commandRequest.payload}")
+                println("📥 Отримано команду: ${commandRequest.command} | payload=${commandRequest.payload}")
 
-                // Шукаємо пристрій в базі за його deviceId, щоб дізнатися MAC-адресу
                 val macAddress = transaction {
                     Devices.select { Devices.deviceId eq commandRequest.deviceId }
                         .map { it[Devices.macAddress] }
                         .firstOrNull()
-                }
+                } ?: return@post call.respond(HttpStatusCode.NotFound, "Device not found")
 
-                if (macAddress == null) {
-                    println("❌ Пристрій з ID ${commandRequest.deviceId} не знайдено в БД")
-                    call.respond(HttpStatusCode.NotFound, mapOf("error" to "Device not found"))
-                    return@post
-                }
-
-                // Логіка обробки команди
-                val statusMessage = when (commandRequest.command.uppercase()) {
-                    "ON" -> "ON"
-                    "OFF" -> "OFF"
-                    "TOGGLE" -> {
-                        // Якщо додаток шле TOGGLE, payload має містити кінцевий бажаний стан
-                        if (commandRequest.payload.uppercase() == "ON") "ON" else "OFF"
+                when (commandRequest.command.uppercase()) {
+                    "TOGGLE", "ON", "OFF" -> {
+                        val status = when (commandRequest.command.uppercase()) {
+                            "TOGGLE" -> if (commandRequest.payload.uppercase() == "ON") "ON" else "OFF"
+                            else -> commandRequest.command.uppercase()
+                        }
+                        mqttService.publishCommand(macAddress, status)
                     }
-                    else -> commandRequest.payload.uppercase()
+
+                    "SCHEDULE" -> {
+                        val parts = commandRequest.payload.split("|")
+                        if (parts.size == 2) {
+                            val action = parts[0].uppercase() // ON або OFF
+                            val timeParts = parts[1].split(":")
+
+                            if (timeParts.size == 2) {
+                                val hour = timeParts[0].toIntOrNull() ?: 0
+                                val minute = timeParts[1].toIntOrNull() ?: 0
+
+                                mqttService.scheduleCommand(
+                                    deviceId = commandRequest.deviceId,
+                                    macAddress = macAddress,
+                                    action = action,
+                                    hour = hour,
+                                    minute = minute
+                                )
+                            }
+                        }
+                    }
+
+                    else -> {
+                        mqttService.publishCommand(macAddress, commandRequest.payload)
+                    }
                 }
 
-                // Викликаємо метод нашого MQTT-сервісу для передачі команди на залізо
-                mqttService.publishCommand(macAddress, statusMessage)
-
-                // Зберігаємо запис про команду в таблицю історії команд (якщо потрібно)
+                // Зберігаємо в історію команд
                 transaction {
                     DeviceCommands.insert {
-                        it[DeviceCommands.deviceId] = commandRequest.deviceId
-
-                        // Твоя колонка називається commandName, а в DTO передається commandRequest.command
-                        it[DeviceCommands.commandName] = commandRequest.command
-
-                        it[DeviceCommands.payload] = commandRequest.payload
-
-                        // Додаємо статус команди (наприклад, "PENDING" або "SENT"), оскільки колонка є обов'язковою
-                        it[DeviceCommands.status] = "SENT"
-
-                        // Твоя колонка часу називається createdAt
-                        it[DeviceCommands.createdAt] = LocalDateTime.now()
+                        it[deviceId] = commandRequest.deviceId
+                        it[commandName] = commandRequest.command
+                        it[payload] = commandRequest.payload
+                        it[status] = "SENT"
+                        it[createdAt] = LocalDateTime.now()
                     }
                 }
 
-                call.respond(HttpStatusCode.OK, mapOf("status" to "Command published successfully"))
+                call.respond(HttpStatusCode.OK, mapOf("status" to "success"))
 
             } catch (e: Exception) {
-                println("❌ Помилка обробки HTTP-команди: ${e.message}")
+                println("❌ Помилка обробки команди: ${e.message}")
                 call.respond(HttpStatusCode.BadRequest, mapOf("error" to e.message))
             }
         }

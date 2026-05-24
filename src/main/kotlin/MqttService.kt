@@ -16,10 +16,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import io.ktor.websocket.*
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.time.ZoneId
 
 class MqttService(private val brokerUrl: String = "tcp://localhost:1883") {
     private var client: MqttClient? = null
-
+    private val scheduler = Executors.newScheduledThreadPool(10)
     val discoveredDevices = ConcurrentHashMap<String, Pair<DiscoveryData, Long>>()
 
     fun connect() {
@@ -224,5 +227,64 @@ class MqttService(private val brokerUrl: String = "tcp://localhost:1883") {
     fun getActiveDiscoveredDevices(): List<DiscoveryData> {
         cleanupOldDiscoveredDevices() // Очищаємо перед поверненням
         return discoveredDevices.values.map { it.first }
+    }
+    // === ЗАПЛАНОВАНА КОМАНДА ===
+    fun scheduleCommand(deviceId: Int, macAddress: String, action: String, hour: Int, minute: Int) {
+        try {
+            // Використовуємо ZoneId для правильного часового поясу
+            val zone = java.time.ZoneId.of("Europe/Kiev")  // або "UTC+3"
+            val now = LocalDateTime.now(zone)
+
+            var targetTime = now.withHour(hour)
+                .withMinute(minute)
+                .withSecond(0)
+                .withNano(0)
+
+            // Якщо час вже пройшов — переносимо на завтра
+            if (targetTime.isBefore(now) || targetTime.isEqual(now)) {
+                targetTime = targetTime.plusDays(1)
+            }
+
+            val delayMillis = java.time.Duration.between(now, targetTime).toMillis()
+
+            println("⏰ [ТАЙМЕР] Заплановано: $action о $hour:$minute (через ${delayMillis / 1000 / 60} хвилин) | Поточний час: $now")
+
+            // Зберігаємо в БД
+            transaction {
+                DeviceSchedules.insert {
+                    it[DeviceSchedules.deviceId] = deviceId
+                    it[DeviceSchedules.action] = action
+                    it[DeviceSchedules.hour] = hour
+                    it[DeviceSchedules.minute] = minute
+                    it[DeviceSchedules.isActive] = true
+                    it[DeviceSchedules.createdAt] = LocalDateTime.now()
+                }
+            }
+
+            // Плануємо виконання
+            scheduler.schedule({
+                try {
+                    println("⏰ [ТАЙМЕР] === ВИКОНУЄМО === $action для $macAddress")
+
+                    publishCommand(macAddress, action)
+
+                    transaction {
+                        DeviceSchedules.update({
+                            (DeviceSchedules.deviceId eq deviceId) and
+                                    (DeviceSchedules.action eq action) and
+                                    (DeviceSchedules.isActive eq true)
+                        }) {
+                            it[DeviceSchedules.lastExecuted] = LocalDateTime.now()
+                        }
+                    }
+                } catch (e: Exception) {
+                    println("❌ Помилка виконання таймера: ${e.message}")
+                }
+            }, delayMillis, TimeUnit.MILLISECONDS)
+
+        } catch (e: Exception) {
+            println("❌ Помилка планування таймера: ${e.message}")
+            e.printStackTrace()
+        }
     }
 }

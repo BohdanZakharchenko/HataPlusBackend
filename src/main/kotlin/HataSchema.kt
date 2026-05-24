@@ -64,3 +64,19 @@ object DeviceCommands : Table("device_commands") {
     val createdAt = datetime("created_at").default(LocalDateTime.now())
     override val primaryKey = PrimaryKey(commandId)
 }
+
+// === НОВА ТАБЛИЦЯ: ЗАПЛАНОВАНІ ДІЇ (ТАЙМЕРИ) ===
+object DeviceSchedules : Table("device_schedules") {
+    val scheduleId = integer("schedule_id").autoIncrement()
+    val deviceId = integer("device_id").references(Devices.deviceId)
+
+    val action = varchar("action", 10)           // "ON" або "OFF"
+    val hour = integer("hour")
+    val minute = integer("minute")
+
+    val isActive = bool("is_active").default(true)
+    val createdAt = datetime("created_at").default(LocalDateTime.now())
+    val lastExecuted = datetime("last_executed").nullable()
+
+    override val primaryKey = PrimaryKey(scheduleId)
+}

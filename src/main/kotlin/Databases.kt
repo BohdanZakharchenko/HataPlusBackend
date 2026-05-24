@@ -1,6 +1,7 @@
 package com
 
 import DeviceCommands
+import DeviceSchedules
 import DeviceTelemetry
 import Devices
 import Homes
@@ -31,7 +32,7 @@ fun Application.configureDatabases() {
     // 3. Робота з даними
     transaction {
         // Створюємо таблиці, якщо вони ще не існують
-        SchemaUtils.create(Users, Homes, Rooms, Devices, DeviceTelemetry, DeviceCommands)
+        SchemaUtils.create(Users, Homes, Rooms, Devices, DeviceTelemetry, DeviceCommands, DeviceSchedules)
 
         // Перевіряємо, чи є вже наш тестовий користувач
         val existingUser = Users.select { Users.email eq "bohdan@example.com" }.singleOrNull()
