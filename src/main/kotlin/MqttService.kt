@@ -141,49 +141,63 @@ class MqttService(private val brokerUrl: String = "tcp://localhost:1883") {
 
     private fun handleTelemetryMessage(payload: String) {
         try {
-            println("📊 [Телеметрія] Отримано: $payload")
+            println("📊 [RAW] Отримано: $payload")
 
             val json = Json {
                 ignoreUnknownKeys = true
                 isLenient = true
             }
 
-            val rawData = json.decodeFromString<EspDeviceData>(payload)
-            val macAddress = rawData.macAddress.uppercase()
+            val data = json.decodeFromString<EspDeviceData>(payload)
+            val macAddress = data.macAddress.uppercase()
 
-            // === ВИПРАВЛЕННЯ: Правильне визначення стану розетки ===
-            val socketState: Boolean? = when {
-                rawData.socketState != null -> rawData.socketState
-                rawData.state != null -> rawData.state.uppercase() == "ON"
-                payload.contains("\"state\":\"ON\"", ignoreCase = true) -> true
-                payload.contains("\"state\":\"OFF\"", ignoreCase = true) -> false
-                else -> null
-            }
+            println("✅ Розпарсено: MAC=$macAddress | Temp=${data.temperature} | Hum=${data.humidity}")
 
-            val telemetry = rawData.copy(socketState = socketState)
-
-            println("🔌 Розпарсено стан розетки: $socketState для $macAddress")
-
-            // Оновлення БД
             transaction {
-                Devices.update({ Devices.macAddress.upperCase() eq macAddress }) {
-                    it[status] = "online"
-                    it[lastSeen] = LocalDateTime.now()
+                val deviceRow = Devices.select { Devices.macAddress.upperCase() eq macAddress }.firstOrNull()
+
+                if (deviceRow != null) {
+                    val deviceId = deviceRow[Devices.deviceId]
+
+                    // Оновлюємо поточний стан пристрою
+                    Devices.update({ Devices.macAddress.upperCase() eq macAddress }) {
+                        it[status] = "online"
+                        it[lastSeen] = LocalDateTime.now()
+                        if (data.temperature > 0) it[lastTemperature] = data.temperature
+                        if (data.humidity > 0) it[lastHumidity] = data.humidity
+                    }
+
+                    // ЗАПИС В ІСТОРІЮ
+                    if (data.temperature > 0) {
+                        DeviceTelemetry.insert {
+                            it[DeviceTelemetry.deviceId] = deviceId
+                            it[DeviceTelemetry.parameterType] = "TEMPERATURE"
+                            it[DeviceTelemetry.value] = data.temperature
+                            it[DeviceTelemetry.measuredAt] = LocalDateTime.now()
+                        }
+                        println("💾 Збережено TEMPERATURE = ${data.temperature}")
+                    }
+
+                    if (data.humidity > 0) {
+                        DeviceTelemetry.insert {
+                            it[DeviceTelemetry.deviceId] = deviceId
+                            it[DeviceTelemetry.parameterType] = "HUMIDITY"
+                            it[DeviceTelemetry.value] = data.humidity
+                            it[DeviceTelemetry.measuredAt] = LocalDateTime.now()
+                        }
+                        println("💾 Збережено HUMIDITY = ${data.humidity}")
+                    }
+
+                } else {
+                    println("⚠️ Пристрій $macAddress не знайдено в БД")
                 }
             }
 
-            // Додаємо в discovered (якщо розетка)
-            if (telemetry.type.contains("SOCKET", ignoreCase = true)) {
-                discoveredDevices[macAddress] = Pair(
-                    DiscoveryData(macAddress, "SOCKET"),
-                    System.currentTimeMillis()
-                )
-            }
-
-            broadcastToWebSockets(telemetry)
+            broadcastToWebSockets(data)
 
         } catch (e: Exception) {
             println("❌ Помилка обробки телеметрії: ${e.message}")
+            e.printStackTrace()
         }
     }
 
