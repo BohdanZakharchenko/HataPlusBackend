@@ -129,14 +129,28 @@ class MqttService(private val brokerUrl: String = "tcp://localhost:1883") {
     }
 
     private fun handleStatusMessage(macAddress: String, status: String) {
-        println("📡 [LWT СТАТУС] Пристрій $macAddress звіт про стан: $status")
+        val cleanStatus = status.lowercase().trim()
+        println("📡 [LWT СТАТУС] Пристрій $macAddress → $cleanStatus")
+
         transaction {
-            Devices.update({ Devices.macAddress eq macAddress }) {
-                it[Devices.status] = status
+            Devices.update({ Devices.macAddress.upperCase() eq macAddress.uppercase() }) {
+                it[Devices.status] = cleanStatus
                 it[Devices.lastSeen] = LocalDateTime.now()
             }
         }
-        // Можна додатково сповістити додаток через WebSocket про зміну статусу
+
+        // Явно передаємо статус
+        val statusData = EspDeviceData(
+            macAddress = macAddress,
+            temperature = 0.0,
+            humidity = 0.0,
+            socketState = null,
+            state = cleanStatus,           // ← головне поле
+            type = "STATUS"
+        )
+
+        broadcastToWebSockets(statusData)
+        println("📤 [LWT] Broadcast статусу $cleanStatus для $macAddress")
     }
 
     private fun handleTelemetryMessage(payload: String) {
@@ -203,7 +217,7 @@ class MqttService(private val brokerUrl: String = "tcp://localhost:1883") {
 
     private fun broadcastToWebSockets(data: EspDeviceData) {
         try {
-            val message = Json.encodeToString(data)   // перетворюємо об'єкт у JSON-рядок
+            val message = Json.encodeToString(data)
             CoroutineScope(Dispatchers.IO).launch {
                 val deadSessions = mutableListOf<WebSocketServerSession>()
 
@@ -219,6 +233,7 @@ class MqttService(private val brokerUrl: String = "tcp://localhost:1883") {
                     ConnectionManager.sessions.removeAll(deadSessions)
                 }
             }
+            println("📤 Broadcasted to ${ConnectionManager.sessions.size} clients")
         } catch (e: Exception) {
             println("❌ Помилка broadcast: ${e.message}")
         }

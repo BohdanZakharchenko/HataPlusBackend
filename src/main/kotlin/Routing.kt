@@ -158,12 +158,11 @@ fun Application.configureRouting(mqttService: MqttService) { // Додаємо �
 
         get("/api/devices/{macAddress}/history") {
             val macAddress = call.parameters["macAddress"] ?: return@get call.respond(HttpStatusCode.BadRequest)
-            val period = call.request.queryParameters["period"] ?: "day"
+            val period = call.request.queryParameters["period"] ?: "D"
 
             println("🌐 HISTORY REQUEST: MAC=$macAddress, period=$period")
 
             val history = transaction {
-                // Знаходимо ID пристрою
                 val deviceId = Devices
                     .slice(Devices.deviceId)
                     .select { Devices.macAddress.lowerCase() eq macAddress.lowercase() }
@@ -175,14 +174,11 @@ fun Application.configureRouting(mqttService: MqttService) { // Додаємо �
                     return@transaction emptyList<TelemetryResponse>()
                 }
 
-                println("✅ Знайдено deviceId = $deviceId")
-
                 val startTime = when (period.lowercase()) {
-                    "day" -> LocalDateTime.now().minusDays(1)
-                    "week" -> LocalDateTime.now().minusWeeks(1)
-                    "month" -> LocalDateTime.now().minusMonths(1)
-                    "year" -> LocalDateTime.now().minusYears(1)
-                    else -> LocalDateTime.now().minusDays(1)
+                    "D", "day" -> LocalDateTime.now().withHour(0).withMinute(0).withSecond(0) // тільки сьогодні з 00:00
+                    "W", "week" -> LocalDateTime.now().minusWeeks(1)
+                    "M", "month" -> LocalDateTime.now().minusMonths(1)
+                    else -> LocalDateTime.now().withHour(0).withMinute(0).withSecond(0)
                 }
 
                 DeviceTelemetry
@@ -200,7 +196,7 @@ fun Application.configureRouting(mqttService: MqttService) { // Додаємо �
                     }
             }
 
-            println("📊 Повертаємо ${history.size} записів")
+            println("📊 Повертаємо ${history.size} записів за період $period")
             call.respond(history)
         }
 
