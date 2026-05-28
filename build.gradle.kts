@@ -46,10 +46,11 @@ dependencies {
     implementation("io.ktor:ktor-server-openapi-jvm:$ktor_version")
     implementation("org.jetbrains.exposed:exposed-java-time:$exposed_version")
     implementation("org.eclipse.paho:org.eclipse.paho.client.mqttv3:1.2.5")
-
+    implementation("org.mindrot:jbcrypt:0.4")
     // Логування
     implementation("ch.qos.logback:logback-classic:1.4.14")
 
     testImplementation("io.ktor:ktor-server-tests-jvm:$ktor_version")
     testImplementation("org.jetbrains.kotlin:kotlin-test-junit:1.9.23")
+
 }
