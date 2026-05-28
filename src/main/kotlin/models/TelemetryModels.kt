@@ -21,3 +21,10 @@ data class TelemetryResponse(
     val value: Double,
     val time: String
 )
+
+@Serializable
+data class ScheduledActionResponse(
+    val id: Int,
+    val action: String,
+    val time: String
+)

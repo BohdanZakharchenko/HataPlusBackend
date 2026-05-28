@@ -13,6 +13,7 @@ import models.*
 import com.services.MqttService // Імпортуємо ваш сервіс
 import io.ktor.server.websocket.*
 import java.time.LocalDateTime
+import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
 
 fun Application.configureRouting(mqttService: MqttService) { // Додаємо параметр сервісу
     install(StatusPages) {
@@ -26,7 +27,6 @@ fun Application.configureRouting(mqttService: MqttService) { // Додаємо �
             call.respondText("HataPlus API is running!")
         }
 
-        // --- АВТОМАТИЧНИЙ ПОШУК ПРИСТРОЇВ ---
         // --- АВТОМАТИЧНИЙ ПОШУК ПРИСТРОЇВ З ФІЛЬТРАЦІЄЮ ---
         get("/api/devices/discovered") {
             val requestedType = call.request.queryParameters["type"]
@@ -266,6 +266,40 @@ fun Application.configureRouting(mqttService: MqttService) { // Додаємо �
             }
         }
 
+        get("/api/devices/{deviceId}/schedules") {
+            val deviceId = call.parameters["deviceId"]?.toIntOrNull()
+                ?: return@get call.respond(HttpStatusCode.BadRequest)
+
+            val schedules = transaction {
+                DeviceSchedules.select {
+                    (DeviceSchedules.deviceId eq deviceId) and
+                            (DeviceSchedules.isActive eq true)
+                }
+                    .map {
+                        ScheduledActionResponse(
+                            id = it[DeviceSchedules.scheduleId],
+                            action = it[DeviceSchedules.action],
+                            time = "${it[DeviceSchedules.hour].toString().padStart(2, '0')}:${it[DeviceSchedules.minute].toString().padStart(2, '0')}"
+                        )
+                    }
+            }
+            call.respond(schedules)
+        }
+
+        delete("/api/devices/schedules/{scheduleId}") {
+            val scheduleId = call.parameters["scheduleId"]?.toIntOrNull()
+                ?: return@delete call.respond(HttpStatusCode.BadRequest)
+
+            val deleted = transaction {
+                DeviceSchedules.deleteWhere { DeviceSchedules.scheduleId eq scheduleId }
+            }
+
+            if (deleted > 0) {
+                call.respond(HttpStatusCode.OK, mapOf("status" to "deleted"))
+            } else {
+                call.respond(HttpStatusCode.NotFound, mapOf("error" to "Schedule not found"))
+            }
+        }
 
     }
 }

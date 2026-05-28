@@ -291,6 +291,7 @@ class MqttService(private val brokerUrl: String = "tcp://localhost:1883") {
             }
 
             // Плануємо виконання
+            // Плануємо виконання
             scheduler.schedule({
                 try {
                     println("⏰ [ТАЙМЕР] === ВИКОНУЄМО === $action для $macAddress")
@@ -304,8 +305,12 @@ class MqttService(private val brokerUrl: String = "tcp://localhost:1883") {
                                     (DeviceSchedules.isActive eq true)
                         }) {
                             it[DeviceSchedules.lastExecuted] = LocalDateTime.now()
+                            it[DeviceSchedules.isActive] = false   // ← ДЕАКТИВУЄМО
                         }
                     }
+
+                    println("✅ Таймер виконано і деактивовано")
+
                 } catch (e: Exception) {
                     println("❌ Помилка виконання таймера: ${e.message}")
                 }
