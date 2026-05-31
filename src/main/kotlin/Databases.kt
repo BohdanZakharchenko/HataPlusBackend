@@ -41,10 +41,12 @@ fun Application.configureDatabases() {
             // Використовуємо синтаксис "insert { ... } get Column", бо у вас звичайні Table
 
             // 1. Створюємо Користувача
+            // У файлі Databases.kt всередині transaction, де створюється тестовий користувач:
             val userIdVal = Users.insert {
                 it[Users.email] = "bohdan@example.com"
-                it[Users.password] = "secure_password"
+                it[Users.password] = "secure_password" // У реальному житті тут має бути хеш!
                 it[Users.phoneNum] = "+380990000000"
+                it[Users.role] = "HOST" // Робимо його господарем
             } get Users.userId
 
             // 2. Створюємо Будинок

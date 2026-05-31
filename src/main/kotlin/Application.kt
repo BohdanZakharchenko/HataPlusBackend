@@ -21,6 +21,7 @@ fun Application.module() {
 
     configureSerialization()
     configureDatabases()
+    com.services.TerminalUserService.startListening()
     configureSecurity()
     configureHTTP()
 

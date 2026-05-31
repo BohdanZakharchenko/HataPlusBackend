@@ -3,10 +3,10 @@ package models
 import kotlinx.serialization.Serializable
 
 @Serializable
-data class LoginRequest(val email: String, val password: String)
+data class AuthRequest(val email: String, val password: String)
 
 @Serializable
-data class AuthResponse(val token: String, val user: UserInfo)
+data class AuthResponse(val token: String, val role: String, val userId: Int)
 
 @Serializable
-data class UserInfo(val userId: Int, val email: String, val role: String)
+data class RegisterGuestRequest(val email: String, val password: String, val phoneNum: String)

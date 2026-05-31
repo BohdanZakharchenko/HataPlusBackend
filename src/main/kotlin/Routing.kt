@@ -14,6 +14,11 @@ import com.services.MqttService // Імпортуємо ваш сервіс
 import io.ktor.server.websocket.*
 import java.time.LocalDateTime
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
+import io.ktor.server.auth.*
+import io.ktor.server.auth.jwt.*
+import models.AuthRequest
+import models.AuthResponse
+import models.RegisterGuestRequest
 
 fun Application.configureRouting(mqttService: MqttService) { // Додаємо параметр сервісу
     install(StatusPages) {
@@ -23,6 +28,71 @@ fun Application.configureRouting(mqttService: MqttService) { // Додаємо �
     }
 
     routing {
+
+        // 1. ВХІД ДЛЯ ВСІХ (Господар та Гість через мобільний додаток)
+        post("/api/auth/login") {
+            val loginReq = call.receive<AuthRequest>()
+
+            val userFromDb = transaction {
+                Users.select { (Users.email eq loginReq.email) and (Users.password eq loginReq.password) }
+                    .map {
+                        Triple(it[Users.userId], it[Users.email], it[Users.role])
+                    }
+                    .singleOrNull()
+            }
+
+            if (userFromDb != null) {
+                val (id, email, role) = userFromDb
+                val token = JwtConfig.generateToken(id, email, role)
+                call.respond(AuthResponse(token = token, role = role, userId = id))
+            } else {
+                call.respond(HttpStatusCode.Unauthorized, "Невірний email або пароль")
+            }
+        }
+
+// 2. ЗАХИЩЕНІ МАРШРУТИ
+        authenticate("auth-jwt") {
+
+            // РЕЄСТРАЦІЯ ГІСТЯ (Тільки Господар має доступ)
+            post("/api/host/register-guest") {
+                val principal = call.principal<JWTPrincipal>()
+                val callerRole = principal?.payload?.getClaim("role")?.asString()
+
+                if (callerRole != "HOST") {
+                    return@post call.respond(HttpStatusCode.Forbidden, "Тільки Господар може реєструвати гостей!")
+                }
+
+                val guestReq = call.receive<RegisterGuestRequest>()
+
+                try {
+                    val guestId = transaction {
+                        // Перевірка на унікальність email
+                        val exists = Users.select { Users.email eq guestReq.email }.any()
+                        if (exists) return@transaction null
+
+                        Users.insert {
+                            it[email] = guestReq.email
+                            it[password] = guestReq.password // Теж бажано хешувати
+                            it[phoneNum] = guestReq.phoneNum
+                            it[role] = "GUEST" // Явно вказуємо роль гість
+                        } get Users.userId
+                    }
+
+                    if (guestId != null) {
+                        call.respond(HttpStatusCode.Created, mapOf("status" to "success", "guestId" to guestId))
+                    } else {
+                        call.respond(HttpStatusCode.Conflict, "Користувач з таким email вже існує")
+                    }
+
+                } catch (e: Exception) {
+                    call.respond(HttpStatusCode.BadRequest, "Помилка реєстрації: ${e.message}")
+                }
+            }
+
+            // За бажанням: сюди ж можна загорнути інші критичні ендпоінти, наприклад видалення таймерів,
+            // або керування пристроями, обернувши їх перевіркою ролі, якщо гість має обмежені права.
+        }
+
         get("/") {
             call.respondText("HataPlus API is running!")
         }

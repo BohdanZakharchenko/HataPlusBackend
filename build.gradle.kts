@@ -19,6 +19,7 @@ kotlin {
 
 dependencies {
 
+    implementation(libs.protolite.well.known.types)
     val ktor_version = "2.3.12"
     val exposed_version = "0.48.0"
 

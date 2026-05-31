@@ -8,6 +8,7 @@ object Users : Table("user") {
     val email = varchar("email", 100).uniqueIndex()
     val password = varchar("password", 200)
     val phoneNum = varchar("phone_num", 20)
+    val role = varchar("role", 10).default("GUEST")
     override val primaryKey = PrimaryKey(userId)
 }
 
