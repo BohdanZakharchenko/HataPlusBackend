@@ -81,3 +81,19 @@ object DeviceSchedules : Table("device_schedules") {
 
     override val primaryKey = PrimaryKey(scheduleId)
 }
+// === ТАБЛИЦЯ ДОСТУПУ КОРИСТУВАЧІВ ДО ПРИСТРОЇВ ===
+object DeviceAccess : Table("device_access") {
+    val accessId = integer("access_id").autoIncrement()
+
+    val userId = integer("user_id").references(Users.userId)
+    val deviceId = integer("device_id").references(Devices.deviceId)
+
+    val permission = varchar("permission", 10).default("VIEW")  // NONE, VIEW, CONTROL
+
+    override val primaryKey = PrimaryKey(accessId)
+
+    // Унікальність: один користувач — один пристрій
+    init {
+        uniqueIndex(userId, deviceId)
+    }
+}

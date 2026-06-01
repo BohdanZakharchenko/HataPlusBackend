@@ -42,7 +42,6 @@ class MqttService(private val brokerUrl: String = "tcp://localhost:1883") {
             client?.setCallback(object : MqttCallbackExtended {
                 override fun connectComplete(reconnect: Boolean, serverURI: String?) {
                     println("✅ MQTT з'єднання встановлено успішно! Reconnect: $reconnect")
-                    // Підписуємося на всі потрібні топіки: телеметрія, пошук пристроїв та статус
                     client?.subscribe("home/sensors/data", 1)
                     client?.subscribe("home/sensors/discovery", 1)
                     client?.subscribe("home/sensors/status/+", 1)
@@ -57,22 +56,17 @@ class MqttService(private val brokerUrl: String = "tcp://localhost:1883") {
                     val payload = message?.payload?.let { String(it) } ?: return
                     val currentTopic = topic ?: return
 
-                    // Обробка Discovery
                     if (currentTopic == "home/sensors/discovery") {
                         handleDiscoveryMessage(payload)
                         return
                     }
 
-
-
-                    // Обробка статусів LWT (online/offline)
                     if (currentTopic.startsWith("home/sensors/status/")) {
                         val macAddress = currentTopic.substringAfter("home/sensors/status/").uppercase()
                         handleStatusMessage(macAddress, payload)
                         return
                     }
 
-                    // Обробка даних телеметрії (датчики та стан розетки)
                     if (currentTopic == "home/sensors/data") {
                         handleTelemetryMessage(payload)
                     }
@@ -89,17 +83,16 @@ class MqttService(private val brokerUrl: String = "tcp://localhost:1883") {
         }
     }
 
-    // === НОВИЙ МЕТОД: ВІДПРАВКА КОМАНДИ НА ESP32 ===
+    // === ПУБЛІКАЦІЯ КОМАНДИ НА ESP32 ===
     fun publishCommand(macAddress: String, statusCommand: String) {
         try {
             if (client == null || client?.isConnected == false) {
-                println("❌ Немає підключення до MQTT брокера. Команда скасована.")
+                println("❌ Помилка: Немає підключення до MQTT брокера. Команда $statusCommand для $macAddress скасована.")
                 return
             }
 
-            // Формуємо JSON {"status": "ON"} або {"status": "OFF"}
             val payload = "{\"status\":\"$statusCommand\"}"
-            // Топік відповідно до прошивки: home/sockets/commands/esp32-socket-001
+            // Приведення до нижнього регістру MAC для топіку, як вимагає прошивка розетки
             val topic = "home/sockets/commands/${macAddress.lowercase()}"
 
             val mqttMessage = MqttMessage(payload.toByteArray()).apply {
@@ -108,9 +101,10 @@ class MqttService(private val brokerUrl: String = "tcp://localhost:1883") {
             }
 
             client?.publish(topic, mqttMessage)
-            println("🚀 [MQTT Команда] Надіслано в топік $topic -> $payload")
+            println("🚀 [MQTT COMMAND SUCCESS] Надіслано в топік $topic -> $payload")
         } catch (e: Exception) {
-            println("❌ Помилка під час публікації команди MQTT: ${e.message}")
+            println("❌ Помилка під час публікації команди MQTT для MAC $macAddress: ${e.message}")
+            e.printStackTrace()
         }
     }
 
@@ -139,13 +133,12 @@ class MqttService(private val brokerUrl: String = "tcp://localhost:1883") {
             }
         }
 
-        // Явно передаємо статус
         val statusData = EspDeviceData(
             macAddress = macAddress,
             temperature = 0.0,
             humidity = 0.0,
             socketState = null,
-            state = cleanStatus,           // ← головне поле
+            state = cleanStatus,
             type = "STATUS"
         )
 
@@ -155,7 +148,7 @@ class MqttService(private val brokerUrl: String = "tcp://localhost:1883") {
 
     private fun handleTelemetryMessage(payload: String) {
         try {
-            println("📊 [RAW] Отримано: $payload")
+            println("📊 [RAW TELEMETRY] Отримано: $payload")
 
             val json = Json {
                 ignoreUnknownKeys = true
@@ -165,15 +158,12 @@ class MqttService(private val brokerUrl: String = "tcp://localhost:1883") {
             val data = json.decodeFromString<EspDeviceData>(payload)
             val macAddress = data.macAddress.uppercase()
 
-            println("✅ Розпарсено: MAC=$macAddress | Temp=${data.temperature} | Hum=${data.humidity}")
-
             transaction {
                 val deviceRow = Devices.select { Devices.macAddress.upperCase() eq macAddress }.firstOrNull()
 
                 if (deviceRow != null) {
                     val deviceId = deviceRow[Devices.deviceId]
 
-                    // Оновлюємо поточний стан пристрою
                     Devices.update({ Devices.macAddress.upperCase() eq macAddress }) {
                         it[status] = "online"
                         it[lastSeen] = LocalDateTime.now()
@@ -181,7 +171,6 @@ class MqttService(private val brokerUrl: String = "tcp://localhost:1883") {
                         if (data.humidity > 0) it[lastHumidity] = data.humidity
                     }
 
-                    // ЗАПИС В ІСТОРІЮ
                     if (data.temperature > 0) {
                         DeviceTelemetry.insert {
                             it[DeviceTelemetry.deviceId] = deviceId
@@ -189,7 +178,6 @@ class MqttService(private val brokerUrl: String = "tcp://localhost:1883") {
                             it[DeviceTelemetry.value] = data.temperature
                             it[DeviceTelemetry.measuredAt] = LocalDateTime.now()
                         }
-                        println("💾 Збережено TEMPERATURE = ${data.temperature}")
                     }
 
                     if (data.humidity > 0) {
@@ -199,9 +187,7 @@ class MqttService(private val brokerUrl: String = "tcp://localhost:1883") {
                             it[DeviceTelemetry.value] = data.humidity
                             it[DeviceTelemetry.measuredAt] = LocalDateTime.now()
                         }
-                        println("💾 Збережено HUMIDITY = ${data.humidity}")
                     }
-
                 } else {
                     println("⚠️ Пристрій $macAddress не знайдено в БД")
                 }
@@ -233,9 +219,8 @@ class MqttService(private val brokerUrl: String = "tcp://localhost:1883") {
                     ConnectionManager.sessions.removeAll(deadSessions)
                 }
             }
-            println("📤 Broadcasted to ${ConnectionManager.sessions.size} clients")
         } catch (e: Exception) {
-            println("❌ Помилка broadcast: ${e.message}")
+            println("❌ Помилка broadcast через WebSocket: ${e.message}")
         }
     }
 
@@ -247,21 +232,20 @@ class MqttService(private val brokerUrl: String = "tcp://localhost:1883") {
         while (iterator.hasNext()) {
             val entry = iterator.next()
             if (entry.value.second < expirationTime) {
-                println("🕒 ТАЙМАУТ: Пристрій ${entry.key} видалено зі списку Discovery (немає сигналу >45с)")
                 iterator.remove()
             }
         }
     }
 
     fun getActiveDiscoveredDevices(): List<DiscoveryData> {
-        cleanupOldDiscoveredDevices() // Очищаємо перед поверненням
+        cleanupOldDiscoveredDevices()
         return discoveredDevices.values.map { it.first }
     }
-    // === ЗАПЛАНОВАНА КОМАНДА ===
+
+    // === ПЛАНУВАННЯ ТАЙМЕРІВ ІЗ ЛОГУВАННЯМ ===
     fun scheduleCommand(deviceId: Int, macAddress: String, action: String, hour: Int, minute: Int) {
         try {
-            // Використовуємо ZoneId для правильного часового поясу
-            val zone = java.time.ZoneId.of("Europe/Kiev")  // або "UTC+3"
+            val zone = ZoneId.of("Europe/Kiev")
             val now = LocalDateTime.now(zone)
 
             var targetTime = now.withHour(hour)
@@ -269,16 +253,13 @@ class MqttService(private val brokerUrl: String = "tcp://localhost:1883") {
                 .withSecond(0)
                 .withNano(0)
 
-            // Якщо час вже пройшов — переносимо на завтра
             if (targetTime.isBefore(now) || targetTime.isEqual(now)) {
                 targetTime = targetTime.plusDays(1)
             }
 
             val delayMillis = java.time.Duration.between(now, targetTime).toMillis()
+            println("⏰ [ТАЙМЕР ЗАПЛАНОВАНО] Пристрій: $macAddress | Дія: $action о $hour:$minute (Виконання через ${delayMillis / 1000 / 60} хв). Поточний серверний час: $now")
 
-            println("⏰ [ТАЙМЕР] Заплановано: $action о $hour:$minute (через ${delayMillis / 1000 / 60} хвилин) | Поточний час: $now")
-
-            // Зберігаємо в БД
             transaction {
                 DeviceSchedules.insert {
                     it[DeviceSchedules.deviceId] = deviceId
@@ -290,11 +271,9 @@ class MqttService(private val brokerUrl: String = "tcp://localhost:1883") {
                 }
             }
 
-            // Плануємо виконання
-            // Плануємо виконання
             scheduler.schedule({
                 try {
-                    println("⏰ [ТАЙМЕР] === ВИКОНУЄМО === $action для $macAddress")
+                    println("⏰ [ТАЙМЕР СУТТЄВИЙ СТАРТ] === ВИКОНАННЯ === Дія: $action для пристрою MAC: $macAddress")
 
                     publishCommand(macAddress, action)
 
@@ -305,19 +284,19 @@ class MqttService(private val brokerUrl: String = "tcp://localhost:1883") {
                                     (DeviceSchedules.isActive eq true)
                         }) {
                             it[DeviceSchedules.lastExecuted] = LocalDateTime.now()
-                            it[DeviceSchedules.isActive] = false   // ← ДЕАКТИВУЄМО
+                            it[DeviceSchedules.isActive] = false
                         }
                     }
-
-                    println("✅ Таймер виконано і деактивовано")
+                    println("✅ [ТАЙМЕР УСПІШНО ЗАВЕРШЕНО] Деактивовано запис розкладу для deviceId=$deviceId")
 
                 } catch (e: Exception) {
-                    println("❌ Помилка виконання таймера: ${e.message}")
+                    println("❌ Помилка безпосереднього виконання відкладеного таймера: ${e.message}")
+                    e.printStackTrace()
                 }
             }, delayMillis, TimeUnit.MILLISECONDS)
 
         } catch (e: Exception) {
-            println("❌ Помилка планування таймера: ${e.message}")
+            println("❌ Критична помилка ініціалізації розкладу: ${e.message}")
             e.printStackTrace()
         }
     }
