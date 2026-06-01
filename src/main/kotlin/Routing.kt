@@ -38,6 +38,7 @@ fun Application.configureRouting(mqttService: MqttService) {
             if (userFromDb != null) {
                 val (id, email, role) = userFromDb
                 val token = JwtConfig.generateToken(id, email, role)
+                println("🔑 GENERATED TOKEN for user $id, role='$role'")
                 call.respond(AuthResponse(token = token, role = role, userId = id))
             } else {
                 call.respond(HttpStatusCode.Unauthorized, "Невірний email або пароль")
@@ -50,35 +51,93 @@ fun Application.configureRouting(mqttService: MqttService) {
                 call.respondText("HataPlus API is running!")
             }
 
-            post("/api/host/register-guest") {
-                val principal = call.principal<JWTPrincipal>() ?: return@post call.respond(HttpStatusCode.Unauthorized)
-                val callerRole = principal.payload.getClaim("role").asString()
+//            post("/api/host/register-guest") {
+//                val principal = call.principal<JWTPrincipal>() ?: return@post call.respond(HttpStatusCode.Unauthorized)
+//                val callerRole = principal.payload.getClaim("role").asString()
+//
+//                if (callerRole != "HOST") {
+//                    return@post call.respond(HttpStatusCode.Forbidden, "Тільки Господар може реєструвати гостей!")
+//                }
+//
+//                val guestReq = call.receive<RegisterGuestRequest>()
+//                try {
+//                    val guestId = transaction {
+//                        val exists = Users.select { Users.email eq guestReq.email }.any()
+//                        if (exists) return@transaction null
+//
+//                        Users.insert {
+//                            it[email] = guestReq.email
+//                            it[password] = guestReq.password
+//                            it[phoneNum] = guestReq.phoneNum
+//                            it[role] = "GUEST"
+//                        } get Users.userId
+//                    }
+//
+//                    if (guestId != null) {
+//                        call.respond(HttpStatusCode.Created, mapOf("status" to "success", "guestId" to guestId))
+//                    } else {
+//                        call.respond(HttpStatusCode.Conflict, "Користувач з таким email вже існує")
+//                    }
+//                } catch (e: Exception) {
+//                    call.respond(HttpStatusCode.BadRequest, "Помилка реєстрації: ${e.message}")
+//                }
+//            }
+            // Знайдіть у вашому Routing.kt блок authenticate("auth-jwt") і додайте/замініть маршрут:
 
-                if (callerRole != "HOST") {
-                    return@post call.respond(HttpStatusCode.Forbidden, "Тільки Господар може реєструвати гостей!")
+            post("/api/auth/register-guest") {
+                val principal = call.principal<JWTPrincipal>()
+                    ?: return@post call.respond(HttpStatusCode.Unauthorized, "Неавторизовано")
+
+                val userRole = principal.payload.getClaim("role").asString()!!
+
+                // Перевірка: тільки HOST може реєструвати гостей
+                if (userRole != "HOST") {
+                    return@post call.respond(HttpStatusCode.Forbidden, "Тільки власник будинку може реєструвати гостей")
                 }
 
-                val guestReq = call.receive<RegisterGuestRequest>()
+                val request = call.receive<RegisterGuestRequest>()
+
                 try {
-                    val guestId = transaction {
-                        val exists = Users.select { Users.email eq guestReq.email }.any()
+                    val result = transaction {
+                        // 1. Перевіряємо чи такий користувач вже існує
+                        val exists = Users.select { Users.email eq request.email }.any()
                         if (exists) return@transaction null
 
-                        Users.insert {
-                            it[email] = guestReq.email
-                            it[password] = guestReq.password
-                            it[phoneNum] = guestReq.phoneNum
+                        // 2. Створюємо обліковий запис гостя
+                        val newGuestId = Users.insert {
+                            it[email] = request.email
+                            it[password] = request.password // У продакшені рекомендується хешувати
+                            it[phoneNum] = request.phoneNum
                             it[role] = "GUEST"
-                        } get Users.userId
+                        }[Users.userId]
+
+                        // 3. Надаємо доступ до обраних пристроїв
+                        request.deviceAccesses.forEach { access ->
+                            DeviceAccess.insert {
+                                it[userId] = newGuestId
+                                it[deviceId] = access.deviceId
+                                it[permission] = access.permission.uppercase()
+                            }
+                        }
+                        newGuestId
                     }
 
-                    if (guestId != null) {
-                        call.respond(HttpStatusCode.Created, mapOf("status" to "success", "guestId" to guestId))
+                    if (result != null) {
+                        call.respondText(
+                            text = "Гостя успішно зареєстровано",
+                            status = HttpStatusCode.Created
+                        )
                     } else {
-                        call.respond(HttpStatusCode.Conflict, "Користувач з таким email вже існує")
+                        call.respondText(
+                            text = "Користувач з таким Email вже існує",
+                            status = HttpStatusCode.BadRequest
+                        )
+
                     }
+
                 } catch (e: Exception) {
-                    call.respond(HttpStatusCode.BadRequest, "Помилка реєстрації: ${e.message}")
+                    println("❌ Помилка при реєстрації гостя: ${e.message}")
+                    call.respond(HttpStatusCode.InternalServerError, "Помилка сервера: ${e.message}")
                 }
             }
 
@@ -186,20 +245,87 @@ fun Application.configureRouting(mqttService: MqttService) {
                     call.respond(HttpStatusCode.Created, newRoom)
                 }
 
+//                get("/{roomId}/devices") {
+//                    val principal = call.principal<JWTPrincipal>()
+//                        ?: return@get call.respond(HttpStatusCode.Unauthorized)
+//
+//                    val userId = principal.payload.getClaim("userId").asInt()
+//                        ?: principal.payload.getClaim("id").asInt()
+//                        ?: return@get call.respond(HttpStatusCode.BadRequest, "Missing user ID in token")
+//
+//                    val userRole = principal.payload.getClaim("role").asString() ?: "GUEST"
+//                    val roomId = call.parameters["roomId"]?.toIntOrNull()
+//                        ?: return@get call.respond(HttpStatusCode.BadRequest, "Invalid room ID")
+//
+//                    val roomHomeId = transaction {
+//                        Rooms
+//                            .slice(Rooms.homeId)
+//                            .select { Rooms.roomId eq roomId }
+//                            .map { it[Rooms.homeId] }
+//                            .firstOrNull()
+//                    } ?: return@get call.respond(HttpStatusCode.NotFound, "Room not found")
+//
+//                    val canSeeAllDevices =
+//                        userRole.equals("HOST", ignoreCase = true) ||
+//                                AccessControl.isHomeOwner(userId, roomHomeId)
+//
+//                    val devicesInRoom = transaction {
+//                        Devices.select { Devices.roomId eq roomId }.map { deviceRow ->
+//                            DeviceWithTelemetry(
+//                                deviceId = deviceRow[Devices.deviceId],
+//                                name = deviceRow[Devices.name],
+//                                type = deviceRow[Devices.type],
+//                                macAddress = deviceRow[Devices.macAddress],
+//                                lastTemperature = deviceRow[Devices.lastTemperature],
+//                                lastHumidity = deviceRow[Devices.lastHumidity],
+//                                status = deviceRow[Devices.status] ?: "offline"
+//                            )
+//                        }
+//                    }
+//
+//                    val filteredDevices = if (canSeeAllDevices) {
+//                        devicesInRoom
+//                    } else {
+//                        devicesInRoom.filter { device ->
+//                            AccessControl.getUserPermission(userId, device.deviceId) != "NONE"
+//                        }
+//                    }
+//
+//                    call.respond(filteredDevices)
+//                }
+
                 get("/{roomId}/devices") {
-                    val principal = call.principal<JWTPrincipal>() ?: return@get call.respond(HttpStatusCode.Unauthorized)
+                    val principal = call.principal<JWTPrincipal>()
+                        ?: return@get call.respond(HttpStatusCode.Unauthorized)
+
                     val userId = principal.payload.getClaim("userId").asInt()
                         ?: principal.payload.getClaim("id").asInt()
                         ?: return@get call.respond(HttpStatusCode.BadRequest, "Missing user ID in token")
 
                     val userRole = principal.payload.getClaim("role").asString() ?: "GUEST"
-                    val roomId = call.parameters["roomId"]?.toIntOrNull() ?: return@get call.respond(HttpStatusCode.BadRequest)
+                    val roomId = call.parameters["roomId"]?.toIntOrNull()
+                        ?: return@get call.respond(HttpStatusCode.BadRequest, "Invalid room ID")
 
-                    val allDevicesInRoom = transaction {
+                    val roomHomeId = transaction {
+                        Rooms.slice(Rooms.homeId)
+                            .select { Rooms.roomId eq roomId }
+                            .map { it[Rooms.homeId] }
+                            .firstOrNull()
+                    } ?: return@get call.respond(HttpStatusCode.NotFound, "Room not found")
+
+                    val isHost = userRole.equals("HOST", ignoreCase = true)
+                    val isHomeOwner = AccessControl.isHomeOwner(userId, roomHomeId)
+                    val canSeeAllDevices = isHost || isHomeOwner
+
+                    println("🔍 [ACCESS DEBUG] UserId=$userId | Role='$userRole' | isHost=$isHost | isHomeOwner=$isHomeOwner | canSeeAll=$canSeeAllDevices | Room=$roomId")
+
+                    val devicesInRoom = transaction {
                         Devices.select { Devices.roomId eq roomId }.map { deviceRow ->
+                            val devId = deviceRow[Devices.deviceId]
+                            val devName = deviceRow[Devices.name]
                             DeviceWithTelemetry(
-                                deviceId = deviceRow[Devices.deviceId],
-                                name = deviceRow[Devices.name],
+                                deviceId = devId,
+                                name = devName,
                                 type = deviceRow[Devices.type],
                                 macAddress = deviceRow[Devices.macAddress],
                                 lastTemperature = deviceRow[Devices.lastTemperature],
@@ -209,14 +335,20 @@ fun Application.configureRouting(mqttService: MqttService) {
                         }
                     }
 
-                    val filteredDevices = if (userRole == "HOST") {
-                        allDevicesInRoom
+                    val filteredDevices = if (canSeeAllDevices) {
+                        println("✅ [ACCESS] Повний доступ для HOST/власника")
+                        devicesInRoom
                     } else {
-                        allDevicesInRoom.mapNotNull { device ->
-                            if (AccessControl.getUserPermission(userId, device.deviceId) == "NONE") null
-                            else device
+                        println("🔒 [ACCESS] Фільтрація для GUEST user=$userId")
+                        devicesInRoom.filter { device ->
+                            val perm = AccessControl.getUserPermission(userId, device.deviceId)
+                            println("   └─ Device ${device.deviceId} (${device.name}) → Permission='$perm'")
+                            perm != "NONE"
                         }
                     }
+
+                    println("📊 [ACCESS] Повернено ${filteredDevices.size} пристроїв з ${devicesInRoom.size} (User $userId)")
+
                     call.respond(filteredDevices)
                 }
             }

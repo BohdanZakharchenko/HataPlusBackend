@@ -9,4 +9,15 @@ data class AuthRequest(val email: String, val password: String)
 data class AuthResponse(val token: String, val role: String, val userId: Int)
 
 @Serializable
-data class RegisterGuestRequest(val email: String, val password: String, val phoneNum: String)
+data class DeviceAccessRequest(
+    val deviceId: Int,
+    val permission: String
+)
+
+@Serializable
+data class RegisterGuestRequest(
+    val email: String,
+    val password: String,
+    val phoneNum: String,
+    val deviceAccesses: List<DeviceAccessRequest>
+)
